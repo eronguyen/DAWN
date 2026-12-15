@@ -1,0 +1,18 @@
+# @package _global_
+# Stage 2: the action expert on the RAFT motion latent with motion dropout: 15% of the
+# samples get no motion (t = 999), 85% the clean motion (model/motion_input/latent.yaml).
+# The director is neither trained nor used, so this can run alongside stage 1 (no init):
+#   scripts/train.sh outputs/expert stage=expert data.latent_cache=<cache>
+# Validation feeds the expert the RAFT flow (action_l1), and logs the no-motion (_none) and
+# director-motion (_pred) variants. Without motion (ablation): model.expert.motion_input=observation.
+defaults:
+  - override /model/motion_input: latent
+
+model:
+  train: expert
+  motion: estimated
+  expert:
+    level_null: 0.15               # no motion
+    level_clean: 0.85              # the clean RAFT motion
+train:
+  batch_size: 32

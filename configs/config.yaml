@@ -1,0 +1,58 @@
+# The run config, composed by Hydra from the groups next to this file (one folder each):
+#
+#   python train.py OUTPUT [group=option ...] [key=value ...]
+#
+#   model            dawn (train.py instantiates its `_target_`, as it does the data's), with
+#                    its own groups, chosen as model/<group>=<option>:
+#     model/director      sd15                             } the classes are named by `_target_`
+#     model/expert        edp (EnhancedDiffusionPolicy) | smile (SmileActionExpert)  } and built by Hydra
+#     model/motion_input  what the expert reads: dino | latent (+ model.expert.motion_input=observation:
+#                         the ablation without motion)
+#   stage            what the run trains: director (default) | expert | expert_ft
+#   data             calvin_play | calvin_droid (CALVIN + DROID)
+#   train, val, wandb    default
+#
+# e.g.  stage=expert data.latent_cache=<cache> train.batch_size=64
+# As it stands this is stage 1, the motion director on CALVIN play data. Paths are relative
+# to the directory you launch from.
+defaults:
+  - _self_
+  - model: dawn
+  - data: calvin_play
+  - wandb: default
+  - stage: director                  # last: a stage overrides the groups above
+
+init: null                           # start from an export (outputs/<run>/exports/step_N)
+init_director: null                  # or: only the director of this export (the expert starts new)
+init_expert: null                    # then take the expert from this export
+probe: 0                             # N > 0: N updates, no checkpoints / validation / W&B, peak memory
+
+train:
+  # The training loop (dawn/trainer.py).
+  batch_size: 16                     # per GPU, per micro-step
+  accum: 1
+  dist_timeout_min: 60               # NCCL watchdog: ranks wait this long for rank 0 (validation, saves)
+  lr: 1.0e-4                         # constant after a linear warmup
+  warmup: 500
+  max_steps: 50000
+  save_every: 5000
+  workers: 8
+  compile: false                     # torch.compile the trained module (+ the expert's VAE encoder and RAFT)
+  compile_mode: default              # default | max-autotune-no-cudagraphs (slower to compile) | ...
+  ema_decay: 0.9999                  # 0: no EMA, exports hold the live weights; warmed up
+                                     #   (decay (1+n)/(10+n) until it reaches this: trainer.py)
+  ema_device: cuda
+  seed: 42
+  max_grad_norm: 1.0
+  weight_decay: 0.0
+  log_every: 10
+
+val:
+  # Validation during training (dawn/validation.py).
+  every: 1000                        # 0: off
+  balance: task                      # task: round-robin over the tasks | even: spread over the split
+  samples: 34                        # W&B panels, one per task (and scored unless metric_samples is larger)
+  metric_samples: 340                # >0: score the scalars on this many samples (task: 10 per task)
+  batch_size: 16
+  num_inference_steps: 10            # the expert's sampler steps (also the policy's)
+  at_start: false

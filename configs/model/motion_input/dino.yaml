@@ -1,0 +1,5 @@
+# @package model.expert
+# The expert reads DINO tokens of the motion image (the decoded flow).
+motion_input: dino
+motion_levels: false
+motion_sources: false

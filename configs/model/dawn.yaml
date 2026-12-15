@@ -1,0 +1,25 @@
+# Dawn (dawn/models/arch/dawn.py), instantiated by train.py from `_target_`: what the two
+# modules share and how the run uses them.
+# The modules themselves are built by Hydra from their `_target_`: director/ (->
+# model.director), expert/ and motion_input/ (-> model.expert), chosen as e.g. model/expert=smile.
+defaults:                          # the parts, one group each (configs/model/<group>/)
+  - director: sd15                 # director/       sd15: SD15Director
+  - expert: edp                    # expert/         edp | smile
+  - motion_input: dino             # motion_input/   what the expert reads as the motion
+  - _self_
+_target_: dawn.models.arch.dawn.Dawn.from_pretrained
+_recursive_: false                  # Dawn builds its director and expert itself
+train: director                    # director | expert: the module this run trains (stage/)
+motion: estimated                  # the expert reads: estimated (RAFT) | predicted (the director)
+image_size: ${data.image_size}     # the observation: the side of a view, arranged by layout
+layout: ${data.layout}             #   (pair: image_size x 2 image_size; stack: 2 image_size x image_size)
+action_horizon: ${data.action_horizon}
+proprio: ${data.proprio}           # the proprio columns (default all 15; null: 8, robot_obs[6:14])
+dino: facebook/dinov3-convnext-small-pretrain-lvd1689m    # observation tokens (frozen)
+clip: openai/clip-vit-large-patch14     # text encoder of text_cache_clip and of the policy
+cfg_dropout: 0.1                   # director training: conditioning dropped per sample
+director_steps: 10                 # DDIM steps of the motion wherever the director samples it
+guidance: 1.0                      # classifier-free guidance of the motion
+motion_level: 0                    # sampling with motion levels: the motion's noise t
+                                   #   (0 as is, 999 none: no director)
+motion_guidance: 1.0               # sampling with motion levels: CFG of the action vs no motion

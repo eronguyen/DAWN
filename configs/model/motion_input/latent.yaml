@@ -1,0 +1,25 @@
+# @package model.expert
+# The expert reads [observation latent | motion latent] (VAE latents, 2 x 2 patches). With
+# data.latent_cache (dawn/scripts/encode_latents.py) training needs neither the VAE nor RAFT.
+#
+# Each training sample gets one motion (dawn/models/arch/dawn.py `sample_levels`), the expert
+# told its level t (motion_levels) and, with motion_sources, where it came from:
+#   level_null       no motion: pure noise, t = 999 (motion dropout; also CFG's no-motion branch)
+#   level_clean      the clean oracle (RAFT) motion, t = 0
+#   predicted_frac   the frozen director's motion, sampled online (model.director_steps), t = 0,
+#                    tagged predicted (motion_sources)
+#   the rest         the oracle motion partly noised, t = 1000 u^level_power
+# The stages set the shares: stage=expert 0.15 / 0.85, stage=expert_ft 0.15 / 0.35 / 0.4 (+ 0.1 noised).
+# Sampling: model.motion_level (0 = the director's motion as is, 999 = no motion) and
+# model.motion_guidance (CFG of the action against no motion).
+#
+# model.expert.motion_input=observation: the ablation without motion; the expert reads the
+# observation latent alone and levels / sources do not apply. tools/expand_obs_expert.py turns
+# its export into the init of a latent expert.
+motion_input: latent               # latent | observation
+motion_levels: true
+level_null: 0.15
+level_clean: 0.85
+level_power: 2.0
+motion_sources: false
+predicted_frac: 0.0

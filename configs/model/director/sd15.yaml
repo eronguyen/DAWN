@@ -1,0 +1,7 @@
+# @package model.director
+# SD15Director (dawn/models/motion_director/sd15.py): SD1.5 in the instruct-pix2pix layout.
+# How it is sampled (steps, guidance) and trained (cfg_dropout) is in model/dawn.yaml.
+_target_: dawn.models.motion_director.sd15.SD15Director.from_pretrained
+path: timbrooks/instruct-pix2pix   # SD1.5 diffusers folder or hub id (unet/, vae/)
+vae: sdxl                          # sdxl (madebyollin/sdxl-vae-fp16-fix) | sd15 (the pipeline's)
+objective: v_zsnr                  # v_zsnr (zero terminal SNR, v-prediction) | eps

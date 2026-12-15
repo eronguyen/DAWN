@@ -1,0 +1,36 @@
+# CALVIN play data (dawn/data/calvin/frame.py), the default: official + oracle labels ("P1").
+# Folder structure and preparation: docs/dataset.md. Augmentation (95% crops, colour jitter,
+# wrist dropout) is the dataset's own, dawn/data/common/sample.py.
+_target_: dawn.data.builder.build_datasets     # -> Datasets(train, val, extra_val, stats)
+_convert_: all
+val_every: ${val.every}            # 0: no validation data (else <root>/validation is read)
+root: data/calvin_play_v2          # a data folder (dawn/data/calvin/prepare.py)
+dataset:                           # the class reading root, with its own options
+  _target_: dawn.data.calvin.frame.CalvinFrameDataset
+  _partial_: true
+  labels: oracle                   # official | oracle (+ the oracle's new executions)
+  sampling: pairs                  # pairs | balanced | balanced_full | frame
+  empty_frac: 0.0                  # share of unlabelled anchors ("" instruction)
+  text_drop: 0.0                   # probability of dropping a labelled sample's instruction
+  desk_recolour: 0.5               # probability of a random desk wood (dawn/data/calvin/desk.py);
+                                   #   blocks, robot, floor untouched; none with latent_cache
+  samples_per_epoch: null
+extra: []                          # more data folders, each {root, dataset} (configs/data/
+                                   #   calvin_droid.yaml) or a path (read with EpisodeDataset),
+                                   #   with its own statistics, annotations and text_cache_clip/;
+                                   #   trained with root in one concatenation (sampled by size);
+                                   #   a folder's validation/ split is validated too (eval_<name>/*)
+latent_cache: null                 # expert on precomputed latents (dawn/scripts/encode_latents.py)
+layout: pair                       # pair (main | wrist side by side) | stack (main above wrist)
+image_size: 256                    # the side of each view: pair 256 x 512, stack 512 x 256
+k: 10                              # the motion is the flow between frame t and t + k
+action_horizon: 10
+action_offset: 0
+paraphrase: true
+slot_dropout: 0.15                 # probability of blanking the wrist view
+tasks: null                        # list: train on these tasks only
+proprio: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+                                   # robot_obs columns the expert reads: all 15 ([0:6] tcp pose,
+                                   #   [6] gripper width, [7:14] joints, [14] last gripper command;
+                                   #   dawn/data/common/sample.py). null: the folder's stored
+                                   #   columns, [6..13] (gripper width + 7 joints)

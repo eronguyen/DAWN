@@ -1,41 +1,78 @@
-from torch import Tensor, nn
+"""The pixel-motion estimator: RAFT on the observation at t and t + k, giving the motion image
+that the director learns to predict and the expert reads (the "estimated" motion).
+
+    PixelMotionEstimator   RAFT-large: frame pairs -> flow in pixels
+    observation_flow       observation pairs -> the HSV motion image, masked to the cameras
+    flow_target            the motion image of a training batch (the estimator cached on its owner)
+"""
+
 import torch
-from torchvision.models import optical_flow
-import einops
 
-from .utils import FlowToRGBConverter
+from dawn.models.pixel_motion.utils import MAG_NORM, flow_to_hsv_rgb
 
 
-class PixelMotionEstimator(nn.Module):
-    def __init__(self, flow_to_rgb=True, flow_rgb_mode="torchvision", mag_norm=64.0):
+class PixelMotionEstimator(torch.nn.Module):
+    """RAFT-large, 6 flow updates (as the paper's estimator): frame pairs -> flow in pixels."""
+
+    def __init__(self, mag_norm=MAG_NORM, num_flow_updates=6):
         super().__init__()
-        self.flow_model = optical_flow.raft_large(weights=optical_flow.Raft_Large_Weights.DEFAULT, progress=False).eval()
-        self.flow_transform = optical_flow.Raft_Large_Weights.DEFAULT.transforms()
-        if isinstance(flow_to_rgb, str):
-            # Backward compatibility: allow passing mode via legacy argument.
-            flow_rgb_mode = flow_to_rgb
-            flow_to_rgb = True
+        from torchvision.models import optical_flow
 
-        self.flow_to_rgb = bool(flow_to_rgb)
-        self.flow_converter = FlowToRGBConverter(mode=flow_rgb_mode, mag_norm=mag_norm)
-
-        self.flow_model.requires_grad_(False)
+        weights = optical_flow.Raft_Large_Weights.DEFAULT
+        self.model = optical_flow.raft_large(weights=weights, progress=False).eval()
+        self.model.requires_grad_(False)
+        self.mag_norm = float(mag_norm)
+        self.num_flow_updates = int(num_flow_updates)
 
     @torch.inference_mode()
-    def estimate_flow(self, images: Tensor) -> Tensor:
-        if images.shape[1] < 2:
-            images = torch.cat([images, images], dim=1)  # Duplicate the first frame if only one frame is provided.
-        flow_input, _ = self.flow_transform(images, images)
-        start_im = einops.rearrange(flow_input[:, :-1], "b t c h w -> (b t) c h w")
-        end_im = einops.rearrange(flow_input[:, 1:], "b t c h w -> (b t) c h w")
-        with torch.no_grad():
-            flow_tensor = self.flow_model(start_im, end_im, num_flow_updates=6)[-1]
-                
-        if self.flow_to_rgb:
-            flow_tensor = self.flow_converter(flow_tensor)
-        else:
-            flow_tensor = self.flow_converter.flow_to_unit(flow_tensor)
+    def flow(self, start, end, chunk=32):
+        """uint8 [B,H,W,3] pairs -> flow [B,2,H,W] in pixels of the given resolution. Runs
+        `chunk` pairs at a time (per-sample, so the same result): RAFT's correlation lookup
+        batches B x H/8 x W/8 rows, past what cuDNN's grid_sample takes at large batches."""
+        start = start.permute(0, 3, 1, 2).float().div(127.5).sub(1.0)
+        end = end.permute(0, 3, 1, 2).float().div(127.5).sub(1.0)
+        return torch.cat([self.model(a, b, num_flow_updates=self.num_flow_updates)[-1]
+                          for a, b in zip(start.split(chunk), end.split(chunk))])
 
-        flow_tensor = einops.rearrange(flow_tensor, "(b t) c h w -> b t c h w", b=flow_input.shape[0])
-        # normalize the flow
-        return flow_tensor 
+
+def flow_target(owner, sample):
+    """The true flow image [B, 3, H, W] in [-1, 1] of a batch: RAFT on its frame pair
+    (`flow_pair`, uint8 [B, 2, H, W, 3]), or `target_image` if the batch brings one. RAFT is
+    cached on `owner` outside its module tree (frozen, fp32, not in checkpoints)."""
+    if "target_image" in sample:
+        return sample["target_image"]
+    if "flow_pair" not in sample:
+        raise ValueError("the flow target needs `flow_pair` in the batch (dataset target='flow')")
+    estimator = owner.__dict__.get("_flow_estimator")
+    if estimator is None:
+        estimator = owner.__dict__["_flow_estimator"] = PixelMotionEstimator().to(sample["flow_pair"].device)
+        options = owner.__dict__.get("_compile")
+        if options is not None:                     # train.compile (Dawn.compile_parts)
+            estimator.model.compile(**options)
+    with torch.autocast(device_type="cuda", enabled=False):
+        return observation_flow(estimator, sample["flow_pair"], sample.get("view_aspect"))
+
+
+def observation_flow(estimator, pair, aspect=None):
+    """Flow of the whole observation, every camera of it: uint8 observation pairs [B,2,H,W,3]
+    (now, k steps later; a pair or a stack) -> HSV flow image [B,3,H,W] in
+    [-1,1]. RAFT runs on the whole observation, so
+    the main view and the wrist view each get their own motion; flow outside the camera
+    content (letterbox bars, an empty or dropped wrist slot) is set to zero, which
+    is white in the HSV coding. `aspect` [B]: width / height of each sample's views (None:
+    square, CALVIN), so the letterbox bars of wider views (DROID 16:9) are masked too."""
+    from dawn.data.common.layout import view_boxes
+
+    start, end = pair[:, 0], pair[:, 1]
+    flow = estimator.flow(start, end).float()
+    mask = torch.zeros_like(flow[:, :1])
+    aspects = torch.ones(len(pair)) if aspect is None else aspect.detach().float().cpu()
+    for value in torch.unique(aspects).tolist():
+        rows = (aspects == value).nonzero().flatten().to(mask.device)
+        (top, left, height, width), wrist_box = view_boxes(
+            int(start.shape[1]), int(start.shape[2]), aspect=value)
+        mask[rows, :, top:top + height, left:left + width] = 1.0
+        top, left, height, width = wrist_box
+        wrist = start[rows, top:top + height, left:left + width].flatten(1).any(dim=1)
+        mask[rows, :, top:top + height, left:left + width] = wrist.float()[:, None, None, None]
+    return flow_to_hsv_rgb(flow * mask, estimator.mag_norm).mul(2.0).sub(1.0).clone()

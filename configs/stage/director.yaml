@@ -1,0 +1,5 @@
+# @package _global_
+# Stage 1: the motion director on the RAFT flow of the play data.
+#   scripts/train.sh outputs/director
+model:
+  train: director

@@ -1,115 +1,105 @@
+"""Train a model on a dataset, both named by the run config.
+
+    python -m torch.distributed.run --standalone --nproc-per-node=4 \\
+        train.py OUTPUT [group=option ...] [key=value ...]
+
+The config is composed by Hydra from the groups of configs (config.yaml lists them):
+`stage=expert model/expert=smile train.batch_size=64` picks options of
+groups and overrides single keys. `model` and `data` carry a `_target_` each and are
+instantiated here, so a new architecture is a class in dawn/models/arch plus a file in
+configs/model; what the trainer asks of a model is listed in dawn/trainer.py.
+
+Re-running the same command resumes from OUTPUT/checkpoints. `probe=N` runs N updates
+without checkpoints and prints peak GPU memory. Each checkpoint also writes
+OUTPUT/exports/step_N/, what the model exports for inference (DAWN: the policy that
+`evaluation.calvin` runs).
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
 import os
 import sys
+import uuid
+from pathlib import Path
+
 import torch
-import accelerate 
-import logging
-import hydra
-from omegaconf import DictConfig, OmegaConf
-from torch.utils.data import DataLoader
-from diffusers.optimization import get_cosine_schedule_with_warmup
-from accelerate.utils import DistributedDataParallelKwargs
-from utils.logging import setup_logging, save_config_yaml
-from torch import optim
+from hydra.utils import instantiate
+from omegaconf import OmegaConf
 
-from dawn.trainer import Trainer
+from dawn.config import load_config
+from dawn.log import setup_logging, show_config
+from dawn.trainer import Trainer, build_accelerator, holds_model, latest_checkpoint
 
-def main(cfg: DictConfig = None):
-    # Create an instance of DistributedDataParallelKwargs and set find_unused_parameters
-    ddp_kwargs = DistributedDataParallelKwargs(find_unused_parameters=True)
+log = logging.getLogger("dawn")
 
-    # Initialize the accelerator
-    accelerator = accelerate.Accelerator(**cfg.accelerator, kwargs_handlers=[ddp_kwargs])
 
-    accelerator.init_trackers(
-        project_name=cfg.project,
-        config=OmegaConf.to_container(cfg, resolve=True)
-    )
-    accelerate.utils.set_seed(cfg.seed)
+def main(argv=None):
+    cfg = load_config(sys.argv[1:] if argv is None else argv)
+    try:                                  # "DAWN training" in ps, top, nvidia-smi
+        import setproctitle
 
-    setup_logging(
-        is_main_process=accelerator.is_main_process,
-        log_dir=cfg.trainer.save_dir,
-    )
+        setproctitle.setproctitle("DAWN training")
+    except ImportError:
+        pass
+    t = cfg.train
+    # first: the process group, this rank's device (also made the default CUDA device)
+    accelerator = build_accelerator(t)
+    main_process, rank, world = (accelerator.is_main_process, accelerator.process_index,
+                                 accelerator.num_processes)
+    setup_logging(rank)
+    output = Path(cfg.output)
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / ".checkpoint.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        resume = latest_checkpoint(output / "checkpoints", float(t.ema_decay) > 0)
+    if main_process:
+        show_config(cfg)
+        log.info("global batch = %d GPUs x %d x accum %d = %d", world, t.batch_size, t.accum,
+                 world * t.batch_size * t.accum)
+        OmegaConf.save(cfg, output / "config.yaml")
+        if cfg.wandb.enabled:
+            # one W&B run per output folder: a resumed training continues the same curves
+            identifier = output / "wandb_run_id"
+            if not identifier.exists():
+                identifier.write_text(uuid.uuid4().hex[:8])
+            os.environ.update(WANDB_RUN_ID=identifier.read_text().strip(), WANDB_RESUME="allow",
+                              WANDB_DIR=str(output))
+    datasets = instantiate(cfg.data)             # configs/data -> dawn.data.builder.Datasets
+    if main_process:
+        if datasets.stats is not None:           # normalization statistics: into every export
+            (output / "dataset_stats.json").write_text(json.dumps(datasets.stats, indent=1))
+        if hasattr(datasets.train, "summary"):
+            log.info("data: %s", datasets.train.summary())
+    torch.manual_seed(int(t.seed))               # the same new weights on every rank
+    model = instantiate(cfg.model, device=accelerator.device)    # configs/model
+    if t.get("compile"):
+        log.info("torch.compile (%s): %s", t.get("compile_mode", "default"),
+                 ", ".join(model.compile_parts(t.get("compile_mode"))))
+    # e.g. start from earlier exports. A resumed run too: its checkpoint holds only the
+    # weights it trains (an older one, with the whole model, needs nothing else)
+    if resume is None or not holds_model(resume):
+        for message in model.initialize(cfg):
+            if main_process:
+                log.info(message)
+    trainer = Trainer(model, datasets.train, datasets.val, cfg, accelerator,
+                      extra_validation=datasets.extra_val)
+    try:
+        trainer.train()
+        # the trainer resets the peak per log interval and keeps the run's own
+        peak, reserved = (max(a, b) / 2**30 for a, b in zip(
+            getattr(trainer, "peak_memory", (0, 0)),
+            (torch.cuda.max_memory_allocated(), torch.cuda.max_memory_reserved())))
+        # every rank reports (a warning, so ranks > 0 show it too)
+        log.log(logging.INFO if main_process else logging.WARNING,
+                "PEAK_MEMORY rank=%d allocated=%.1fGiB reserved=%.1fGiB", rank, peak, reserved)
+        if main_process and not cfg.probe:
+            (output / "TRAINING_DONE").touch()
+    finally:
+        accelerator.end_training()
 
-    logger = logging.getLogger(__name__)
-    if accelerator.is_main_process:
-        cfg_path = save_config_yaml(cfg, cfg.trainer.save_dir, filename="config.yaml")
-        logger.info(f"Saved resolved config to: {cfg_path}")
-    
-    logger.info("Configuration:\n" + OmegaConf.to_yaml(cfg))
-
-    # # Init dataset
-    dataset_args = cfg.dataset.get("args", {})
-    if not cfg.dataset.train.get("_target_"):
-        logger.info("Multiple training datasets found, concatenating them.")
-        train_dataset = []
-        for k, v in cfg.dataset.train.items():
-            repeat = v.get("repeat", 1)
-            logger.info(f"Building dataset {k} with weight {repeat}.")
-            ds = hydra.utils.instantiate(v, **dataset_args)
-            train_dataset.extend([ds] * repeat)
-        train_dataset = torch.utils.data.ConcatDataset(train_dataset)
-        logger.info(f"Train dataset length: {len(train_dataset)}", )
-    else:    
-        train_dataset = hydra.utils.instantiate(cfg.dataset.train, **dataset_args)
-
-    val_dataset = hydra.utils.instantiate(cfg.dataset.val, **dataset_args)
-
-    # Init dataloader
-    train_loader = DataLoader(
-        train_dataset, 
-        batch_size=cfg.loader.train_batch_size, 
-        shuffle=True, 
-        num_workers=cfg.loader.num_workers,
-        pin_memory=True, 
-        # prefetch_factor=1,
-        
-    )
-    val_loader = DataLoader(
-        val_dataset,
-        batch_size=cfg.loader.val_batch_size,
-        shuffle=False,
-        num_workers=cfg.loader.num_workers,
-        pin_memory=True,
-        # prefetch_factor=0,
-    )
-
-    model = hydra.utils.instantiate(cfg.model)
-    
-    # Optimizer
-
-    optimizer = hydra.utils.instantiate(cfg.optimizer, params=model.parameters())
-    
-    # Scheduler
-    lr_scheduler = get_cosine_schedule_with_warmup(
-        optimizer=optimizer,
-        num_warmup_steps=(cfg.trainer.lr_warmup_steps * accelerator.num_processes),
-        num_training_steps=(cfg.trainer.total_steps * accelerator.num_processes),
-    )
-
-    trainer = Trainer(
-        cfg=cfg.trainer,
-        accelerator=accelerator,
-        model=model,
-        train_loader=train_loader,
-        val_loader=val_loader,
-        optimizer=optimizer,
-        scheduler=lr_scheduler,
-        checkpoint_path=cfg.weights,
-    )
-
-    # Start training
-    trainer.train()
 
 if __name__ == "__main__":
-    with hydra.initialize(config_path="configs"):
-        argv = sys.argv[1:]
-        print(argv)
-        if len(argv) > 0 and argv[0].startswith("config="):
-            config_name = argv[0].split("=")[1]
-            argv = argv[1:]
-        else:
-            config_name = "default"
-        cfg = hydra.compose(config_name=config_name, overrides=argv)
-        OmegaConf.resolve(cfg)
-        main(cfg)
+    main()
