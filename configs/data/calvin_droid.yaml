@@ -1,0 +1,14 @@
+# Joint data: CALVIN play (data.root) + the DROID pilot, one concatenation sampled by size.
+# DROID is episodic: read with EpisodeDataset, every frame once per epoch with one of its
+# episode's instructions (dawn/data/episode.py). Each folder has its own statistics,
+# annotations and text_cache_clip/; its validation/ split is validated too
+# (eval_droid_play_v2/*). The joint director: data=calvin_droid, init = a
+# CALVIN director's export.
+defaults:
+  - calvin_play
+
+extra:
+  - root: data/droid_play_v2
+    dataset:
+      _target_: dawn.data.episode.EpisodeDataset
+      _partial_: true

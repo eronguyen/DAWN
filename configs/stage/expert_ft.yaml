@@ -1,0 +1,19 @@
+# @package _global_
+# Stage 3: the joint expert, finetuned from stage 2 on the kinds of motion per sample: none
+# (15%), the clean RAFT motion (35%), the frozen director's motion (40%), sampled online with
+# 4 DDIM steps (they match 10 in flow error and cost 2.5x less) and tagged by source, and the
+# rest (10%) the RAFT motion partly noised (model/motion_input/latent.yaml). EMA 0.999.
+#   scripts/train.sh outputs/expert_ft stage=expert_ft data.latent_cache=<cache> \
+#       init=outputs/director/exports/step_N init_expert=outputs/expert/exports/step_M
+defaults:
+  - expert
+
+model:
+  director_steps: 4
+  expert:
+    motion_sources: true
+    level_null: 0.15               # no motion
+    level_clean: 0.35              # the clean RAFT motion
+    predicted_frac: 0.4            # the director's motion
+train:
+  ema_decay: 0.999

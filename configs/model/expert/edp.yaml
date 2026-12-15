@@ -1,0 +1,17 @@
+# @package model.expert
+# EnhancedDiffusionPolicy (dawn/models/action_expert/edp.py): the action chunk's steps, EDM
+# (objective: edm) or flow matching (model.expert.objective=flow).
+# What it reads as the motion is the model/motion_input/ group.
+_target_: dawn.models.action_expert.edp.EnhancedDiffusionPolicy
+dim: 768
+heads: 8
+encoder_layers: 4                  # over [text | observation | motion | proprio]
+decoder_layers: 4                  # over the action tokens
+attn_dropout: 0.3
+resid_dropout: 0.1
+mlp_dropout: 0.05
+objective: edm                     # edm | flow
+flow_shift: 5.0                    # flow: timestep shift (training and Euler sampling)
+sigma_data: 0.5                    # EDM
+sigma_min: 1.0e-3
+sigma_max: 80.0

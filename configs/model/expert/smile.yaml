@@ -1,0 +1,17 @@
+# @package model.expert
+# SmileActionExpert (dawn/models/action_expert/smile.py): EDP denoising k = 8 cubic B-spline
+# coefficients per channel (cumulative translation / rotation, gripper) of the chunk instead
+# of its steps; sampling decodes them back.
+# The spline is fit over data.action_horizon: for VPP-SMILE's F = 15 / execute 10, set
+# data.action_horizon=15 and evaluate with --replan-steps 10 (the expert then has 15 tokens:
+# a 10-step expert's action_position table no longer fits as its init).
+defaults:
+  - edp
+
+_target_: dawn.models.action_expert.smile.SmileActionExpert
+smile:
+  k: 8
+  degree: 3
+  rot_mode: flat                   # flat (per-channel cumsum) | so3
+  stats_mode: running              # running (EMA, synced over ranks) | off
+  running_momentum: 0.01

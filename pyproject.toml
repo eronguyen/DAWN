@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dawn"
+version = "0.1.0"
+description = "DAWN: an SD1.5 motion director and an EDP action expert that reads its motion, trained and evaluated on CALVIN"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+  "torch==2.7.1", "torchvision==0.22.1", "transformers==4.56.1", "diffusers==0.34.0",
+  "accelerate==1.12.0", "numpy==1.26.4", "Pillow==12.0.0", "opencv-python-headless==4.10.0.84",
+  "omegaconf==2.3.0", "hydra-core==1.3.2", "pyyaml==6.0.3", "rich==14.2.0",
+  "setproctitle==1.3.8",                                   # progress in the process title
+  "imageio==2.37.0", "imageio-ffmpeg==0.6.0",              # evaluation videos (RECORD)
+]
+
+[project.optional-dependencies]
+train = ["wandb==0.31.2"]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["dawn*"]
+
+[tool.setuptools.package-data]
+dawn = ["data/calvin/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["evaluation/calvin/sequences.py"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
